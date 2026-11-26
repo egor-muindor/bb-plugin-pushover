@@ -1,0 +1,34 @@
+name: Bug report
+description: Report a problem with Pushover for BB.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Issues are public. Remove Pushover keys, access tokens, and private links before sharing settings, logs, or screenshots.
+  - type: input
+    id: versions
+    attributes:
+      label: BB version, plugin version, and operating system
+      description: Run `bb --version` and find the installed Pushover plugin version with `bb plugin list`.
+      placeholder: BB 0.50.1, Pushover for BB 0.1.0, macOS 15
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Describe how you triggered the notification. If a routing rule matters, include the smallest example that reproduces the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: Say what you expected and what happened, including any error message shown by BB.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Share relevant output from `bb pushover status --json` or `bb plugin logs pushover` with sensitive information removed.

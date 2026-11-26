@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an improvement to Pushover for BB.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: What are you trying to do?
+      description: Describe your workflow and where the current plugin falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: Describe the behavior you would like. An example event, routing rule, or notification is welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Include workarounds you tried or any constraints that affect the proposal.
