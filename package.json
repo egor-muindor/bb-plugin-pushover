@@ -1,0 +1,66 @@
+{
+  "name": "bb-plugin-pushover",
+  "version": "0.1.0",
+  "description": "Send BB thread notifications to Pushover with configurable routing and delivery rules.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "keywords": [
+    "bb-plugin",
+    "pushover",
+    "notifications",
+    "alerts"
+  ],
+  "engines": {
+    "bb": ">=0.50.1",
+    "bbPluginSdk": ">=0.6.157",
+    "node": ">=22.18"
+  },
+  "bb": {
+    "name": "Pushover for BB",
+    "description": "Route BB questions, approvals, failures, and completed turns to Pushover.",
+    "branding": {
+      "icon": "./icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "bbMarketplace": {
+    "category": "notifications",
+    "screenshots": [
+      "./screenshots/settings.png"
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "build": "bb plugin build"
+  },
+  "dependencies": {
+    "@radix-ui/react-slot": "^1.5.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.7.0",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^13.2.0",
+    "cron-parser": "^5.5.0",
+    "hono": "^4.11.9",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.9.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/egor-muindor/bb-plugin-pushover.git"
+  }
+}
