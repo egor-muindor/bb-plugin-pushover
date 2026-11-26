@@ -69,3 +69,28 @@ test("stops on invalid credentials and suppresses more requests during a quota w
   assert.equal((await send({ ...delivery, token: undefined }, signal())).code, "not_configured");
   assert.equal((await send(delivery, AbortSignal.abort())).code, "interrupted");
 });
+
+test("cancellation during backoff interrupts delivery without a second HTTP request", async () => {
+  const controller = new AbortController();
+  let attempts = 0;
+  let waiting: () => void;
+  const startedWaiting = new Promise<void>((resolve) => { waiting = resolve; });
+  const send = createSender({
+    request: async () => {
+      attempts++;
+      return new Response(null, { status: 503 });
+    },
+    wait: async (_, retrySignal) => {
+      waiting();
+      await new Promise<void>((_, reject) => {
+        retrySignal.addEventListener("abort", () => reject(retrySignal.reason), { once: true });
+      });
+    },
+  });
+
+  const result = send(delivery, controller.signal);
+  await startedWaiting;
+  controller.abort();
+  assert.deepEqual(await result, { recipient: 1, code: "interrupted" });
+  assert.equal(attempts, 1);
+});

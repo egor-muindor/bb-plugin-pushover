@@ -84,4 +84,12 @@ npm run build
 bb plugin install .
 ```
 
+GitHub Actions runs type checks and tests on Node.js 22 and 24. The Node.js 24 job builds both plugin bundles with BB 0.50.1, installs the plugin in a fresh BB server, and checks the CLI and RPC. Delivery tests use simulated Pushover responses, so CI needs no Pushover credentials.
+
+Run the build and installation smoke test locally with Node.js 24 and `jq`.
+
+```sh
+npm exec --yes --package=bb-app@0.50.1 -c 'npm run build && bash test/smoke.sh'
+```
+
 This is an independent integration. Pushover is a trademark of Pushover, LLC.
