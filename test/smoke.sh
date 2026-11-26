@@ -34,6 +34,11 @@ unset BB_CLI BB_THREAD_ID BB_PROJECT_ID BB_ENVIRONMENT_ID BB_SERVER_TOKEN
 export BB_DATA_DIR="$tmp/data"
 export BB_SERVER_URL="http://127.0.0.1:$port"
 
+# Publish the checked-out commit to a disposable Git repository so BB runs its
+# managed install path and only sees tracked files and production dependencies.
+git init --quiet --bare --initial-branch=main "$tmp/source.git"
+git push --quiet "$tmp/source.git" HEAD:refs/heads/main
+
 bb-server --data-dir "$BB_DATA_DIR" --server-bind-host 127.0.0.1 \
   --server-port "$port" --host-daemon-port "$host_port" >"$tmp/server.log" 2>&1 &
 server_pid=$!
@@ -49,10 +54,15 @@ for ((attempt = 0; attempt < 30; attempt++)); do
   sleep 1
 done
 
-bb plugin install . --yes --json | jq -e '
+bb plugin install "git:$tmp/source.git@main" --yes --json >"$tmp/install.json"
+plugin_root=$(jq -er '
+  select(
   .ok and .plugin.id == "pushover" and .plugin.status == "running"
-  and .plugin.app.bundle.compatible
-' >/dev/null
+  and (.plugin.source | startswith("git:")) and .plugin.app.bundle.compatible
+  ) | .plugin.rootDir
+' "$tmp/install.json")
+test -d "$plugin_root/node_modules/zod"
+test ! -d "$plugin_root/node_modules/@get-bb/plugin-sdk"
 
 bb pushover status --json | jq -e '
   .ok and .automatic == false and .hasToken == false
@@ -69,4 +79,4 @@ bb plugin rpc call pushover status --json | jq -e '
   .lastDelivery.source == "test"
   and .lastDelivery.deliveries == [{"recipient": 1, "code": "not_configured"}]
 ' >/dev/null
-echo "BB loaded the backend and compatible frontend bundle. CLI and RPC smoke checks passed."
+echo "BB installed the plugin from Git with production dependencies and passed the CLI and RPC smoke checks."

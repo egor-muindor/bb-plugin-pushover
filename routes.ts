@@ -67,9 +67,15 @@ const ruleSchema = z.strictObject({
   includeThread: z.boolean().default(false),
   includeLink: z.boolean().default(false),
   includeExcerpt: z.boolean().default(false),
-}).refine((rule) => (rule.priority === 2) === Boolean(rule.emergency), {
-  path: ["emergency"],
-  message: "Priority 2 requires emergency retry and expiry settings.",
+}).superRefine((rule, ctx) => {
+  if ((rule.priority === 2) === Boolean(rule.emergency)) return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["emergency"],
+    message: rule.priority === 2
+      ? "Priority 2 requires emergency retry and expiry settings."
+      : "Emergency settings are only allowed with priority 2.",
+  });
 });
 
 const rulesSchema = z.array(ruleSchema).max(30);
@@ -93,8 +99,20 @@ export function parseRules(value: string) {
   return { error: path ? `Rules [${path}]: ${issue.message}` : issue.message } as const;
 }
 
-export const rulesSetting = z.string().refine((value) => !parseRules(value).error, {
-  error: (issue) => typeof issue.input === "string" ? parseRules(issue.input).error : undefined,
+export const rulesSetting = z.string().superRefine((value, ctx) => {
+  const parsed = parseRules(value);
+  if (!parsed.rules) {
+    ctx.addIssue({ code: "custom", message: parsed.error });
+    return;
+  }
+  // Existing stored empty filters still match no projects.
+  const emptyFilter = parsed.rules.findIndex((rule) => rule.projectIds?.length === 0);
+  if (emptyFilter >= 0) {
+    ctx.addIssue({
+      code: "custom",
+      message: `Rules [${emptyFilter}.projectIds]: Add a project ID or omit projectIds to match all projects.`,
+    });
+  }
 });
 
 export const webUrl = z.url({ protocol: /^https?$/ }).refine((value) => {
@@ -145,7 +163,7 @@ export function renderMessage(
     event: eventLabels[data.event],
     project: rule.includeProject ? data.project ?? "" : "",
     thread: rule.includeThread ? data.thread ?? "" : "",
-    excerpt: rule.includeExcerpt ? (data.excerpt ?? "").slice(0, 400).trim() : "",
+    excerpt: rule.includeExcerpt ? Array.from((data.excerpt ?? "").trim()).slice(0, 400).join("") : "",
   };
   const render = (value: string) => value.replace(placeholder, (_, key: Variable) => values[key]).trim();
   return {

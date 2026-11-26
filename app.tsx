@@ -1,48 +1,82 @@
-import { definePluginApp, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useState } from "react";
+import { definePluginApp, useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-sdk/app";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "./components/ui/button";
 import type { rpcContract, Status } from "./contract";
 import { resultLabels, statusChannel } from "./delivery";
+import type { Recipient } from "./routes";
 
 function DeliverySettings() {
   const rpc = useRpc<typeof rpcContract>();
+  const connection = useRealtimeConnectionState();
   const [status, setStatus] = useState<Status>();
   const [loadError, setLoadError] = useState(false);
   const [recipient, setRecipient] = useState(1);
   const [sending, setSending] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; label: string }>();
+  const [testResult, setTestResult] = useState<{ recipient: Recipient; success: boolean; label: string }>();
+  const statusRequest = useRef(0);
+  const testContext = useRef(0);
+  const wasConnected = useRef(connection === "connected");
   const refresh = useCallback(async () => {
+    const request = ++statusRequest.current;
     try {
-      setStatus(await rpc.call("status"));
+      const nextStatus = await rpc.call("status");
+      if (request !== statusRequest.current) return;
+      setStatus(nextStatus);
       setLoadError(false);
     } catch {
-      setLoadError(true);
+      if (request === statusRequest.current) setLoadError(true);
     }
   }, [rpc]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    void refresh();
+    return () => { statusRequest.current++; };
+  }, [refresh]);
+  useEffect(() => {
+    const connected = connection === "connected";
+    if (connected && !wasConnected.current) void refresh();
+    wasConnected.current = connected;
+  }, [connection, refresh]);
   useRealtime(statusChannel, refresh);
 
   const available = status?.recipients ?? [];
   const selected = available.find((slot) => slot === recipient) ?? available[0];
+  const configured = Boolean(status?.hasToken && selected !== undefined);
+  const visibleResult = configured && testResult?.recipient === selected ? testResult : undefined;
+  useEffect(() => {
+    setTestResult(undefined);
+    return () => { testContext.current++; };
+  }, [configured, selected]);
+
   async function sendTest() {
-    if (!selected || sending) return;
+    if (!configured || !selected || sending) return;
+    const context = testContext.current;
     setSending(true);
     setTestResult(undefined);
     try {
       const batch = await rpc.call("test", { recipient: selected });
       const code = batch.deliveries[0].code;
-      setTestResult({ success: code === "accepted", label: resultLabels[code] });
-    } catch {
-      setTestResult({ success: false, label: "Could not send a test. Check the plugin status and try again." });
+      if (context === testContext.current) {
+        setTestResult({ recipient: selected, success: code === "accepted", label: resultLabels[code] });
+      }
+    } catch (error) {
+      if (context === testContext.current) {
+        const busy = typeof error === "object" && error !== null && "code" in error && error.code === "conflict";
+        setTestResult({
+          recipient: selected,
+          success: false,
+          label: busy
+            ? "Pushover delivery queue is full. Try again shortly."
+            : "Could not send a test. Check the plugin status and try again.",
+        });
+      }
     } finally {
       setSending(false);
-      void refresh();
+      if (connection !== "connected") void refresh();
     }
   }
 
   const last = status?.lastDelivery;
-  const configured = status?.hasToken && selected !== undefined;
   return (
     <div className="space-y-4 text-sm">
       {loadError && (
@@ -71,9 +105,9 @@ function DeliverySettings() {
           {sending ? "Sending…" : "Send test"}
         </Button>
       </div>
-      {testResult && (
-        <p role="status" className={testResult.success ? "text-foreground" : "text-destructive"}>
-          {testResult.label}
+      {visibleResult && (
+        <p role="status" className={visibleResult.success ? "text-foreground" : "text-destructive"}>
+          {visibleResult.label}
         </p>
       )}
       {last && (
@@ -101,15 +135,19 @@ function DeliverySettings() {
         <dl className="my-2 space-y-2">
           <div>
             <dt className="font-mono text-foreground">events, projectIds, threads</dt>
-            <dd>Match questions, approvals, failures, or completed turns by project ID and root or child thread.</dd>
+            <dd>Match questions, approvals, failures, or completed turns by project ID and root or child thread. Omit projectIds to match all projects.</dd>
           </div>
           <div>
-            <dt className="font-mono text-foreground">recipients, priority, sound, quietHours</dt>
-            <dd>Choose recipient slots and device names, and control when notifications make a sound.</dd>
+            <dt className="font-mono text-foreground">recipients, priority, sound, quietHours, emergency</dt>
+            <dd>Choose recipients, devices, and delivery settings. Use emergency retry and expiry with priority 2.</dd>
           </div>
           <div>
             <dt className="font-mono text-foreground">title, message</dt>
-            <dd>Use event, project, thread, and excerpt placeholders in double braces. Enable project, thread, link, or excerpt in each rule.</dd>
+            <dd>Use event, project, thread, and excerpt placeholders in double braces.</dd>
+          </div>
+          <div>
+            <dt className="font-mono text-foreground">includeProject, includeThread, includeLink, includeExcerpt</dt>
+            <dd>Choose which thread details to send to Pushover.</dd>
           </div>
         </dl>
       </details>

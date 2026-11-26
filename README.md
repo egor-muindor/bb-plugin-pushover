@@ -49,7 +49,7 @@ Install **Pushover for BB** from BB Community, or use `bb plugin install pushove
 | Field | Behavior |
 | --- | --- |
 | `events` | Required. Use `question`, `approval`, `failed`, or `completed`. Completion is sent when BB reports an idle thread with a final assistant reply. Hidden, archived, and deleted threads are skipped. |
-| `projectIds` | Optional list of exact BB project IDs. Omit to match all projects. Find IDs with `bb project list`. |
+| `projectIds` | Optional nonempty list of exact BB project IDs. Omit to match all projects. Find IDs with `bb project list`. |
 | `threads` | `all` by default. Use `root` for threads without a parent or `child` for descendants. |
 | `recipients` | Required. Recipient slots 1–4. Each recipient can have a list of Pushover device names. Omitting devices uses Pushover's default delivery. Pushover can fall back to all devices when a personal device name is stale. [Device and group behavior](https://pushover.net/api#identifiers). |
 | `priority` | Pushover priority from `-2` to `2`, default `0`. Use `2` with an `emergency` object such as `{"retry":60,"expire":900}` (seconds). Pushover repeats until acknowledged or expired. |
@@ -72,7 +72,7 @@ bb pushover send --recipient 2 --title "CI" --message "Release build completed" 
 
 Other BB plugins can use `bb.sdk.plugins.callRpc` with plugin ID `pushover`, method `send`, and input `{ message, title?, recipient?, url? }`. Use `bb plugin rpc inspect pushover send` to see the schemas. Check that the returned delivery code is `accepted`.
 
-Pushover acceptance means the message was queued by the provider. The plugin retries a transient failure once with at least five seconds of backoff. A timeout can still produce a duplicate if the provider accepted the original request. Repeated BB events are suppressed in memory for five minutes. The queue is bounded and active deliveries are interrupted when the plugin unloads.
+Pushover acceptance means the message was queued by the provider. The plugin retries a transient failure once with at least five seconds of backoff. A timeout can still produce a duplicate if the provider accepted the original request. Repeated BB events are suppressed in memory for five minutes. The queue is bounded. Manual and test sends can run between recipients of an automatic notification. Cancelling a waiting send frees its place in the queue. Active deliveries are interrupted when the plugin unloads.
 
 ## Development
 
@@ -84,9 +84,9 @@ npm run build
 bb plugin install .
 ```
 
-GitHub Actions runs type checks and tests on Node.js 22 and 24. The Node.js 24 job builds both plugin bundles with BB 0.50.1, installs the plugin in a fresh BB server, and checks the CLI and RPC. Delivery tests use simulated Pushover responses, so CI needs no Pushover credentials.
+GitHub Actions runs type checks and tests on Node.js 22 and 24. The Node.js 24 job builds both plugin bundles with BB 0.50.1, installs the checked-out commit from Git with production dependencies in a fresh BB server, and checks the CLI and RPC. Delivery tests use simulated Pushover responses, so CI needs no Pushover credentials.
 
-Run the build and installation smoke test locally with Node.js 24 and `jq`.
+Run the build and installation smoke test locally with Node.js 24 and `jq`. The build reads the working tree. The Git install smoke test reads the current commit.
 
 ```sh
 npm exec --yes --package=bb-app@0.50.1 -c 'npm run build && bash test/smoke.sh'

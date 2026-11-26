@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { defaultRules, isQuiet, matchRule, parseRules, renderMessage, threadUrl } from "../routes.ts";
+import { accountKey, defaultRules, isQuiet, matchRule, parseRules, renderMessage, rulesSetting, threadUrl } from "../routes.ts";
 
 function ruleWith(overrides: Record<string, unknown> = {}) {
   const parsed = parseRules(JSON.stringify([{
@@ -34,6 +34,31 @@ test("rejects invalid rules, repeated recipient slots, and Emergency without set
     assert.throws(() => ruleWith(overrides));
   }
   assert.equal(ruleWith({ priority: 2, emergency: { retry: 60, expire: 900 } }).priority, 2);
+  assert.throws(
+    () => ruleWith({ priority: 0, emergency: { retry: 60, expire: 900 } }),
+    /Emergency settings are only allowed with priority 2/,
+  );
+});
+
+test("the settings editor rejects empty project filters and legacy ones remain inactive", () => {
+  const rule = { events: ["failed"], recipients: [{ recipient: 1 }] };
+  const value = JSON.stringify([{ ...rule, projectIds: [] }, rule]);
+  const saved = rulesSetting.safeParse(value);
+  assert.equal(saved.success, false);
+  assert.match(saved.error!.issues[0].message, /\[0\.projectIds\].*omit projectIds/);
+  const parsed = parseRules(value);
+  assert.ok(parsed.rules);
+  assert.equal(matchRule(parsed.rules, "failed", "proj_one", false), parsed.rules[1]);
+  assert.equal(rulesSetting.safeParse(JSON.stringify([rule])).success, true);
+  assert.equal(rulesSetting.safeParse("[]").success, true);
+  assert.equal(rulesSetting.safeParse("{").success, false);
+});
+
+test("identity settings accept Pushover keys and reject spaces, punctuation and wrong lengths", () => {
+  assert.equal(accountKey.safeParse("Aa1".repeat(10)).success, true);
+  for (const value of ["A".repeat(29), "A".repeat(31), "A".repeat(29) + " ", "A".repeat(29) + "-"]) {
+    assert.equal(accountKey.safeParse(value).success, false);
+  }
 });
 
 test("quiet hours cross midnight in the specified time zone and end at the configured minute", () => {
@@ -50,6 +75,8 @@ test("rendering honours each privacy switch and bounds excerpts", () => {
   assert.deepEqual(renderMessage(ruleWith(), data), { title: "BB", message: "Thread failed" });
   const full = ruleWith({ title: "{{project}}", message: "{{thread}}\n{{excerpt}}", includeProject: true, includeThread: true, includeExcerpt: true });
   assert.deepEqual(renderMessage(full, data), { title: data.project, message: data.thread + "\n" + "x".repeat(400) });
+  const excerptOnly = ruleWith({ message: "{{excerpt}}", includeExcerpt: true });
+  assert.equal(renderMessage(excerptOnly, { ...data, excerpt: "  " + "😀".repeat(401) }).message, "😀".repeat(400));
   assert.equal(threadUrl("https://bb.example.net/work/", "thr /1"), "https://bb.example.net/work/threads/thr%20%2F1");
   assert.equal(threadUrl("https://password@bb.example.net/", "thr_1"), undefined);
   assert.equal(threadUrl("https://bb.example.net/?token=secret", "thr_1"), undefined);

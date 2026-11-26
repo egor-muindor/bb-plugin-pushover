@@ -1,18 +1,34 @@
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
 import type { PluginThreadEventPayloads } from "@get-bb/plugin-sdk";
 import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import plugin from "../server.ts";
 
-function mockPushover(t: TestContext) {
+function mockPushover(t: TestContext, beforeResponse?: (init: RequestInit, number: number) => Promise<void>) {
   const sent: URLSearchParams[] = [];
   t.mock.method(globalThis, "fetch", async (url: unknown, init: RequestInit) => {
     assert.equal(url, "https://api.pushover.net/1/messages.json");
     assert.equal(init.method, "POST");
     sent.push(new URLSearchParams(init.body as URLSearchParams));
+    await beforeResponse?.(init, sent.length);
     return Response.json({ status: 1, request: "fixture-request" });
   });
   return sent;
+}
+
+function pauseFirstDelivery(t: TestContext) {
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const paused = new Promise<void>((resolve) => { release = resolve; });
+  const sent = mockPushover(t, async (_init, number) => {
+    if (number !== 1) return;
+    entered();
+    await paused;
+  });
+  t.after(release);
+  return { sent, started, release };
 }
 
 const token = "A".repeat(30);
@@ -34,6 +50,11 @@ test("BB settings, event listeners, CLI, and RPC share configured recipients and
   assert.equal(sent.length, 0);
   await harness.behavior.setSettings({ automatic: true });
   await harness.behavior.emitThreadEvent("thread.failed", { thread: child, error: "Private error text" });
+  for (const overrides of [{ visibility: "hidden" }, { archivedAt: 0 }, { deletedAt: 0 }] as const) {
+    await harness.behavior.emitThreadEvent("thread.failed", {
+      thread: { ...thread, ...overrides }, error: null,
+    });
+  }
   await harness.behavior.emitThreadEvent("thread.idle", { thread, lastAssistantText: "Private final text" });
   assert.equal(sent.length, 0);
   await harness.behavior.emitThreadEvent("thread.failed", { thread, error: "Private error text" });
@@ -42,9 +63,13 @@ test("BB settings, event listeners, CLI, and RPC share configured recipients and
   assert.equal(sent[0].get("message"), "Thread failed");
   assert.equal(sent[0].get("url"), null);
 
-  const cli = await harness.behavior.runCli(["send", "--message", "Manual push", "--json"]);
+  const cli = await harness.behavior.runCli([
+    "send", "--message", "Manual push", "--url", "https://ci.example.net/build/42", "--json",
+  ]);
   assert.equal(cli.exitCode, 0);
   assert.equal(sent[1].get("message"), "Manual push");
+  assert.equal(sent[1].get("url"), "https://ci.example.net/build/42");
+  assert.equal(sent[1].get("url_title"), null);
   const rpc = await harness.behavior.callRpc("test", { recipient: 1 });
   assert.match(JSON.stringify(rpc), /accepted/);
   assert.equal(sent[2].get("message"), "Test notification from BB.");
@@ -67,6 +92,7 @@ test("BB settings, event listeners, CLI, and RPC share configured recipients and
   assert.equal(sent[3].get("device"), "phone");
   assert.equal(sent[3].get("message"), "Turn finished\n\nPrivate project\nCompleted safely");
   assert.equal(sent[3].get("url"), "https://bb.example.net/threads/thr_main");
+  assert.equal(sent[3].get("url_title"), "Open in BB");
 });
 
 test("routes questions and approvals separately without exposing their contents", async (t) => {
@@ -178,4 +204,123 @@ test("quiet hours suppress or silence an emergency route and leave subsequent ev
   assert.equal(sent.length, 2);
   assert.equal(sent[1].get("priority"), "2");
   assert.equal(sent[1].get("retry"), "60");
+});
+
+test("an opted-in project name is resolved and falls back to its ID when unavailable", async (t) => {
+  const sent = mockPushover(t);
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "pushover",
+    settings: { token, recipient1: key, automatic: true, rules: JSON.stringify([{
+      events: ["failed"], recipients: [{ recipient: 1 }], includeProject: true,
+    }]) },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+
+  harness.sdk.stub("projects.get", async ({ projectId }) => {
+    if (projectId === "proj_available") return { name: "Example project" };
+    throw new Error("Project not found");
+  });
+  for (const projectId of ["proj_available", "proj_missing"]) {
+    const thread = makeThreadResponse({ id: `thr_${projectId}`, projectId, visibility: "visible" });
+    const result = await harness.behavior.emitThreadEvent("thread.failed", { thread, error: null });
+    assert.deepEqual(result.errors, []);
+  }
+  assert.deepEqual(sent.map((body) => body.get("message")), [
+    "Thread failed\nExample project", "Thread failed\nproj_missing",
+  ]);
+});
+
+test("cancelling a queued RPC settles it before the active delivery and preserves its diagnostics", { timeout: 3000 }, async (t) => {
+  const { sent, started, release } = pauseFirstDelivery(t);
+  const { bb, harness } = createFakePluginHost({ pluginId: "pushover", settings: { token, recipient1: key } });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+
+  const active = harness.behavior.callRpc("send", { message: "First notification" });
+  await started;
+  const caller = new AbortController();
+  const pending = harness.behavior.callRpc("test", { recipient: 1 }, { signal: caller.signal });
+  await setImmediate();
+  caller.abort();
+  assert.match(JSON.stringify(await pending), /interrupted/);
+  assert.equal(sent.length, 1);
+
+  release();
+  await active;
+  const state = await harness.behavior.callRpc("status", null);
+  assert.match(JSON.stringify(state), /"source":"manual".*"code":"accepted"/);
+});
+
+test("queue capacity reports a conflict to RPC callers and skipped thread events can be retried", { timeout: 3000 }, async (t) => {
+  const { sent, started, release } = pauseFirstDelivery(t);
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "pushover", settings: { token, recipient1: key, automatic: true },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+
+  const active = harness.behavior.callRpc("test", { recipient: 1 });
+  await started;
+  const caller = new AbortController();
+  const cancellable = harness.behavior.callRpc("test", { recipient: 1 }, { signal: caller.signal });
+  const waiting = Array.from({ length: 22 }, () => harness.behavior.callRpc("test", { recipient: 1 }));
+  const thread = makeThreadResponse({ id: "thr_retried", visibility: "visible", parentThreadId: null });
+
+  await assert.rejects(harness.behavior.callRpc("test", { recipient: 1 }), { code: "conflict" });
+  const cli = await harness.behavior.runCli(["test", "--json"]);
+  assert.equal(cli.exitCode, 1);
+  assert.equal(JSON.parse(cli.stdout).error.code, "queue_full");
+  await harness.behavior.emitThreadEvent("thread.failed", { thread, error: null });
+
+  caller.abort();
+  await cancellable;
+  const retry = harness.behavior.emitThreadEvent("thread.failed", { thread, error: null });
+  release();
+  await Promise.all([active, ...waiting, retry]);
+  assert.equal(sent.filter((body) => body.get("message") === "Thread failed").length, 1);
+});
+
+test("a waiting manual send runs between recipients of an automatic delivery", { timeout: 3000 }, async (t) => {
+  const { sent, started, release } = pauseFirstDelivery(t);
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "pushover",
+    settings: { token, recipient1: key, recipient2: "C".repeat(30), automatic: true, rules: JSON.stringify([{
+      events: ["failed"], recipients: [{ recipient: 1 }, { recipient: 2 }],
+    }]) },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  await plugin(bb);
+
+  const thread = makeThreadResponse({ id: "thr_main", visibility: "visible" });
+  const automatic = harness.behavior.emitThreadEvent("thread.failed", { thread, error: null });
+  await started;
+  const manual = harness.behavior.callRpc("send", { message: "Manual push" });
+  release();
+  await Promise.all([automatic, manual]);
+  assert.deepEqual(sent.map((body) => [body.get("message"), body.get("user")]), [
+    ["Thread failed", key], ["Manual push", key], ["Thread failed", "C".repeat(30)],
+  ]);
+});
+
+test("plugin disposal aborts an active delivery and discards waiting work", { timeout: 3000 }, async (t) => {
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => { entered = resolve; });
+  const sent = mockPushover(t, async (init) => {
+    entered();
+    const signal = init.signal!;
+    await new Promise<void>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const { bb, harness } = createFakePluginHost({ pluginId: "pushover", settings: { token, recipient1: key } });
+  await plugin(bb);
+
+  const active = harness.behavior.callRpc("test", { recipient: 1 });
+  await started;
+  const pending = harness.behavior.callRpc("test", { recipient: 1 });
+  await harness.lifecycle.dispose();
+  const results = await Promise.all([active, pending]);
+  assert.ok(results.every((result) => JSON.stringify(result).includes("interrupted")));
+  assert.equal(sent.length, 1);
 });

@@ -28,6 +28,6 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
-      - name: Build and install the plugin in BB
+      - name: Build the plugin and verify installation from Git
         if: matrix.node == 24
         run: npm exec --yes --package=bb-app@0.50.1 -c 'npm run build && bash test/smoke.sh'

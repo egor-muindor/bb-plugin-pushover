@@ -16,6 +16,7 @@ test("serializes device names, links and emergency settings and preserves Unicod
     priority: 2,
     emergency: { retry: 60, expire: 900 },
     url: "https://bb.example.net/threads/thr_1",
+    urlTitle: "Open in BB",
   });
   assert.equal(params.get("title"), "😀".repeat(250));
   assert.equal(params.get("message"), "😀".repeat(1024));
@@ -23,9 +24,37 @@ test("serializes device names, links and emergency settings and preserves Unicod
   assert.equal(params.get("retry"), "60");
   assert.equal(params.get("expire"), "900");
   assert.equal(params.get("url_title"), "Open in BB");
+  const manual = messageParameters("test", delivery.destination, {
+    ...delivery.message, url: "https://ci.example.net/build/42",
+  });
+  assert.equal(manual.get("url"), "https://ci.example.net/build/42");
+  assert.equal(manual.get("url_title"), null);
   assert.equal(messageParameters("test", delivery.destination, {
     ...delivery.message, priority: -1, emergency: { retry: 60, expire: 900 },
   }).get("retry"), null);
+});
+
+test("a success stays accepted when optional response IDs have an unexpected format", async () => {
+  let calls = 0;
+  const send = createSender({
+    request: async () => {
+      calls++;
+      return Response.json({ status: 1, request: "unexpected_id", receipt: "valid-receipt" });
+    },
+    wait: async () => { assert.fail("An accepted delivery should not be retried"); },
+  });
+  assert.deepEqual(await send(delivery, signal()), {
+    recipient: 1, code: "accepted", receipt: "valid-receipt",
+  });
+  assert.equal(calls, 1);
+});
+
+test("a 200 response with status 0 reports rejection without a retry", async () => {
+  const send = createSender({
+    request: async () => Response.json({ status: 0, request: null }),
+    wait: async () => { assert.fail("A rejected delivery should not be retried"); },
+  });
+  assert.deepEqual(await send(delivery, signal()), { recipient: 1, code: "rejected" });
 });
 
 test("retries transient failures once after at least five seconds", async () => {

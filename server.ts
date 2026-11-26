@@ -1,7 +1,11 @@
-import { cliCommand, defineCli, PluginCliError, type BbPluginApi, type PluginThreadEventPayloads } from "@get-bb/plugin-sdk";
+import {
+  cliCommand, defineCli, experimental_PluginRpcRefusal, PluginCliError,
+  type BbPluginApi, type PluginThreadEventPayloads,
+} from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { rpcContract, sendInput, type SendInput, type Status } from "./contract.ts";
 import { deliveryBatch, resultLabels, statusChannel, type DeliveryBatch, type DeliveryResult } from "./delivery.ts";
+import { createDeliveryQueue } from "./delivery-queue.ts";
 import { createSender } from "./pushover.ts";
 import {
   accountKey, defaultRules, isQuiet, linkBase, matchRule, parseRules, recipient, recipientSlots,
@@ -17,10 +21,15 @@ export function interactionEvent(interaction: Interaction): EventType {
 
 const diagnosticsKey = "last-delivery";
 const maxQueued = 24;
+const queueFullMessage = "Pushover delivery queue is full. Try again shortly.";
 const duplicateWindowMs = 5 * 60_000;
 const secret = (label: string, description: string) => (
   { type: "string", label, description, secret: true, experimental_schema: accountKey } as const
 );
+
+function makeBatch(source: DeliveryBatch["source"], deliveries: DeliveryResult[]): DeliveryBatch {
+  return { at: new Date().toISOString(), source, deliveries };
+}
 
 export default function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
@@ -48,22 +57,13 @@ export default function plugin(bb: BbPluginApi) {
 
   const lifetime = new AbortController();
   const send = createSender();
+  const enqueue = createDeliveryQueue(maxQueued);
   const seen = new Map<string, number>();
-  let queued = 0;
-  let tail: Promise<unknown> = Promise.resolve();
   let cachedRules: { input: string; parsed: ReturnType<typeof parseRules> } | undefined;
   bb.onDispose(() => lifetime.abort());
 
   function keyFor(config: Settings, recipient: Recipient) {
     return config[`recipient${recipient}`];
-  }
-
-  function enqueue<T>(run: () => Promise<T>): Promise<T> | undefined {
-    if (queued >= maxQueued || lifetime.signal.aborted) return undefined;
-    queued++;
-    const job = tail.then(run).finally(() => { queued--; });
-    tail = job.catch(() => undefined);
-    return job;
   }
 
   function recentlySeen(key: string, now = Date.now()) {
@@ -85,9 +85,8 @@ export default function plugin(bb: BbPluginApi) {
     return cachedRules.parsed.rules && matchRule(cachedRules.parsed.rules, event, thread.projectId, !!thread.parentThreadId);
   }
 
-  async function finish(source: DeliveryBatch["source"], deliveries: DeliveryResult[]) {
-    const batch = { at: new Date().toISOString(), source, deliveries };
-    if (!lifetime.signal.aborted) {
+  async function finish(batch: DeliveryBatch, signal: AbortSignal) {
+    if (!signal.aborted) {
       try {
         await bb.storage.kv.set(diagnosticsKey, batch);
         bb.realtime.publish(statusChannel, null);
@@ -112,12 +111,11 @@ export default function plugin(bb: BbPluginApi) {
   settings.onChange(() => { bb.realtime.publish(statusChannel, null); });
 
   async function notify(event: EventType, thread: Thread, key: string, excerpt?: string | null) {
-    if (thread.visibility === "hidden" || thread.archivedAt || thread.deletedAt) return;
+    if (lifetime.signal.aborted || thread.visibility === "hidden" || thread.archivedAt != null || thread.deletedAt != null) return;
     const initial = await settings.get();
     if (!findRoute(initial, event, thread) || recentlySeen(key)) return;
 
-    const job = enqueue(async () => {
-      if (lifetime.signal.aborted) return;
+    async function* deliver(): AsyncGenerator<void, void, void> {
       const config = await settings.get();
       const rule = findRoute(config, event, thread);
       if (!rule) return;
@@ -139,10 +137,12 @@ export default function plugin(bb: BbPluginApi) {
         sound: rule.sound,
         emergency: rule.emergency,
         url: rule.includeLink ? threadUrl(config.baseUrl || bb.server.experimental_appUrl, thread.id) : undefined,
+        urlTitle: "Open in BB",
       } as const;
 
       const deliveries: DeliveryResult[] = [];
       for (const target of rule.recipients) {
+        if (deliveries.length > 0) yield;
         const slot = target.recipient;
         deliveries.push(await send({
           token: config.token,
@@ -150,8 +150,10 @@ export default function plugin(bb: BbPluginApi) {
           message,
         }, lifetime.signal));
       }
-      await finish("automatic", deliveries);
-    });
+      await finish(makeBatch("automatic", deliveries), lifetime.signal);
+    }
+
+    const job = enqueue(deliver(), lifetime.signal, () => undefined);
     if (!job) {
       seen.delete(key);
       bb.log.warn("Pushover delivery queue is full. A thread notification was skipped.");
@@ -170,36 +172,43 @@ export default function plugin(bb: BbPluginApi) {
 
   async function manual(
     input: SendInput, source: "manual" | "test", callerSignal?: AbortSignal,
-  ): Promise<DeliveryBatch> {
+  ): Promise<DeliveryBatch | undefined> {
     const signal = callerSignal ? AbortSignal.any([lifetime.signal, callerSignal]) : lifetime.signal;
-    const job = enqueue(async () => {
+    const slot = input.recipient;
+    const interrupted = () => makeBatch(source, [{ recipient: slot, code: "interrupted" }]);
+    async function* deliver(): AsyncGenerator<void, DeliveryBatch, void> {
       const config = await settings.get();
-      const slot = input.recipient;
       const result = await send({
         token: config.token,
         destination: { recipient: slot, userKey: keyFor(config, slot) },
         message: { title: input.title, message: input.message, url: input.url, priority: 0 },
       }, signal);
-      return finish(source, [result]);
-    });
-    if (!job) throw new PluginCliError("Pushover delivery queue is full. Try again shortly.", { code: "queue_full" });
-    return job;
+      return finish(makeBatch(source, [result]), signal);
+    }
+    return enqueue(deliver(), signal, interrupted, true);
   }
 
   const testInput = (slot: number): SendInput => ({
     recipient: recipient.parse(slot), title: "Pushover for BB", message: "Test notification from BB.",
   });
 
+  async function manualRpc(input: SendInput, source: "manual" | "test", signal: AbortSignal) {
+    const batch = await manual(input, source, signal);
+    if (!batch) throw new experimental_PluginRpcRefusal({ code: "conflict", message: queueFullMessage });
+    return batch;
+  }
+
   bb.rpc.register(rpcContract, {
     status,
-    test: ({ recipient }, ctx) => manual(testInput(recipient), "test", ctx.experimental_signal),
-    send: (input, ctx) => manual(input, "manual", ctx.experimental_signal),
+    test: ({ recipient }, ctx) => manualRpc(testInput(recipient), "test", ctx.experimental_signal),
+    send: (input, ctx) => manualRpc(input, "manual", ctx.experimental_signal),
   }, {
     experimental_discoverable: true,
     experimental_description: "Send a Pushover notification through a configured recipient slot.",
   });
 
-  function cliDelivery(batch: DeliveryBatch, json?: boolean) {
+  function cliDelivery(batch: DeliveryBatch | undefined, json?: boolean) {
+    if (!batch) throw new PluginCliError(queueFullMessage, { code: "queue_full" });
     const [result] = batch.deliveries;
     const message = resultLabels[result.code];
     if (result.code !== "accepted") throw new PluginCliError(message, { code: result.code });

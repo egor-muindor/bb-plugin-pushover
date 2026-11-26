@@ -8,6 +8,7 @@ export type Message = {
   title?: string;
   message: string;
   url?: string;
+  urlTitle?: string;
   priority: Priority;
   sound?: string;
   emergency?: Rule["emergency"];
@@ -24,10 +25,11 @@ export type Delivery = {
   message: Message;
 };
 
+const optionalResponseId = z.string().regex(/^[a-zA-Z0-9-]{1,80}$/).optional().catch(undefined);
 const apiResponse = z.object({
   status: z.number(),
-  request: z.string().regex(/^[a-zA-Z0-9-]{1,80}$/).optional(),
-  receipt: z.string().regex(/^[a-zA-Z0-9-]{1,80}$/).optional(),
+  request: optionalResponseId,
+  receipt: optionalResponseId,
 });
 
 function truncate(value: string, length: number) {
@@ -40,7 +42,7 @@ export function messageParameters(token: string, destination: Destination, push:
   if (push.title) params.set("title", truncate(push.title, 250));
   if (push.url && push.url.length <= 512) {
     params.set("url", push.url);
-    params.set("url_title", "Open in BB");
+    if (push.urlTitle) params.set("url_title", push.urlTitle);
   }
   if (destination.devices?.length) params.set("device", destination.devices.join(","));
   if (push.sound) params.set("sound", push.sound);
