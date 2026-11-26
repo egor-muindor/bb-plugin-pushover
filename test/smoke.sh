@@ -37,6 +37,8 @@ export BB_SERVER_URL="http://127.0.0.1:$port"
 # Publish the checked-out commit to a disposable Git repository so BB runs its
 # managed install path and only sees tracked files and production dependencies.
 git init --quiet --bare --initial-branch=main "$tmp/source.git"
+# GitHub Actions can fetch only the current commit.
+git -C "$tmp/source.git" config receive.shallowUpdate true
 git push --quiet "$tmp/source.git" HEAD:refs/heads/main
 
 bb-server --data-dir "$BB_DATA_DIR" --server-bind-host 127.0.0.1 \
