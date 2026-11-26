@@ -15,7 +15,7 @@ function DeliverySettings() {
   const [testResult, setTestResult] = useState<{ recipient: Recipient; success: boolean; label: string }>();
   const statusRequest = useRef(0);
   const testContext = useRef(0);
-  const wasConnected = useRef(connection === "connected");
+  const realtimeConnected = useRef(connection === "connected");
   const refresh = useCallback(async () => {
     const request = ++statusRequest.current;
     try {
@@ -34,8 +34,8 @@ function DeliverySettings() {
   }, [refresh]);
   useEffect(() => {
     const connected = connection === "connected";
-    if (connected && !wasConnected.current) void refresh();
-    wasConnected.current = connected;
+    if (connected && !realtimeConnected.current) void refresh();
+    realtimeConnected.current = connected;
   }, [connection, refresh]);
   useRealtime(statusChannel, refresh);
 
@@ -72,7 +72,7 @@ function DeliverySettings() {
       }
     } finally {
       setSending(false);
-      if (connection !== "connected") void refresh();
+      if (!realtimeConnected.current) void refresh();
     }
   }
 
